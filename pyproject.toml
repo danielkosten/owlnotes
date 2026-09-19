@@ -1,0 +1,41 @@
+[project]
+name = "owlnotes"
+version = "0.1.0"
+description = "A meeting notetaker for macOS that owes nothing to any meeting app."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [{ name = "Daniel Kosten" }]
+dependencies = ["unmumble"]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.uv.sources]
+unmumble = { git = "https://github.com/danielkosten/unmumble" }
+
+[project.scripts]
+owlnotes = "owlnotes.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/danielkosten/owlnotes"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["owlnotes"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]

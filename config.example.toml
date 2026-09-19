@@ -1,0 +1,83 @@
+# owlnotes configuration. Copy to ~/.config/owlnotes/config.toml and edit.
+#
+# Every section is optional. With no config file at all owlnotes writes notes
+# to ~/Documents/owlnotes, names them after the app and the clock, uses no
+# calendar and no summariser — and that is already a working notetaker.
+
+[notes]
+# Everything owlnotes writes lives under here. Nothing is ever written outside it.
+dir = "~/Documents/owlnotes"
+# Sub-folder used when nothing else decides where a note goes.
+default_folder = "meetings"
+# Folders for calendar-matched meetings. Leave empty to use default_folder.
+work_folder = ""
+personal_folder = ""
+
+[calendar]
+# owlnotes does not talk to a calendar itself — see the README's
+# "Wiring up a calendar". These ids only matter once you have a provider: they
+# decide which folder a matched meeting is filed under and which language it
+# gets. Empty means "no routing by calendar".
+work_calendar_id = ""
+personal_calendar_id = ""
+# Anything longer than this is a day-block or a holiday, not the call being
+# recorded. Do not raise this without reading why it exists.
+max_event_hours = 5
+# People join late and leave early, so the lookup widens the recording's window
+# by this much on each side.
+event_window_padding_minutes = 60
+
+[language]
+# Passed to whisper. "auto" detects it per recording. A fixed language is more
+# accurate when you know it.
+default = "auto"
+# Calendar id -> language, for when one calendar is reliably one language.
+# by_calendar = { "work@example.invalid" = "en" }
+
+[routing]
+# The fallback when no calendar event matched: which app held the microphone.
+# A call on an app you only ever use for one kind of conversation carries real
+# information even with no invite attached.
+# folder_by_app = { "us.zoom.xos" = "work", "com.hnc.Discord" = "personal" }
+#
+# Bundle id -> the name used in a note title. The common apps are built in;
+# add yours here.
+# app_names = { "com.example.videocall" = "Example" }
+
+[summariser]
+# A command that reads the transcript on stdin and writes one JSON object on
+# stdout: suggested_title, participants, context, decisions, action_items.
+# Every key optional. Empty command = no summariser, and the note is still
+# written with the full transcript. See the README for the exact shape.
+command = []
+timeout_seconds = 300
+
+[recording]
+# Shorter than this was a misfire, not a meeting.
+min_meeting_seconds = 120
+# Longer than this and the recording rolls over into a fresh one, so a
+# recorder's own hard cap can never end a meeting mid-sentence.
+max_meeting_seconds = 10800
+poll_seconds = 5
+# Meetings you never want a note for, matched case-insensitively against the
+# calendar event's title. Checked before anything is written.
+exclude_titles = []
+# Keep the raw audio after the transcript is written. Off by default; the audio
+# goes to a quarantine folder for a week either way, never straight to delete.
+keep_audio = false
+quarantine_retention_days = 7
+# Apps whose microphone use means "a call is happening". Leave unset to use
+# unmumble's list (Zoom, Teams, Slack, Chrome, Safari, Brave, Arc, Discord, Webex).
+# bundle_ids = ["us.zoom.xos", "com.tinyspeck.slackmacgap"]
+
+[audio]
+# The pieces owlnotes cannot install for you. `owlnotes doctor` checks each one.
+whisper_cli = "/opt/homebrew/bin/whisper-cli"
+whisper_model = "~/models/ggml-large-v3.bin"
+# Strongly recommended. Without it, whisper writes fluent sentences over silence.
+vad_model = "~/models/ggml-silero-v5.1.2.bin"
+audiotap_app = "/Applications/AudioTap.app"
+audioprocs = "/usr/local/bin/audioprocs"
+# Optional markdown tables, both formats documented in unmumble.
+# corrections_path = "~/.config/owlnotes/corrections.md"
+# glossary_path = "~/.config/owlnotes/glossary.md"
