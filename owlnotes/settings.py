@@ -81,6 +81,13 @@ class Settings:
     # on stdout. Empty = no summariser; the note still gets written, it just
     # carries the transcript and nothing else. See README.
     summariser_command: list[str] = field(default_factory=list)
+    # Several commands instead of one. Tried in order — the next only when the
+    # one before gave nothing usable — or all at once with `summariser_race`.
+    # When set, this replaces `summariser_command`.
+    summariser_commands: list[list[str]] = field(default_factory=list)
+    # Start every command at once and keep the first usable answer. Faster when
+    # one engine is slow or stuck; costs a run of every engine on every meeting.
+    summariser_race: bool = False
     summariser_timeout_seconds: int = 300
 
     # -- recording policy --------------------------------------------------
@@ -105,6 +112,13 @@ class Settings:
     meeting_bundle_ids: frozenset[str] = frozenset()
     keep_audio: bool = False
     quarantine_retention_days: int = 7
+
+    @property
+    def summariser_engines(self) -> list[list[str]]:
+        """Every configured summariser command, in order. Empty = none."""
+        if self.summariser_commands:
+            return [list(c) for c in self.summariser_commands if c]
+        return [list(self.summariser_command)] if self.summariser_command else []
 
     def folder_for_calendar(self, calendar_id: str | None) -> str:
         if calendar_id and calendar_id == self.work_calendar_id and self.work_folder:
@@ -192,6 +206,12 @@ def load(path: Path | str | None = None) -> Settings:
     summ = data.get("summariser", {})
     if isinstance(summ.get("command"), list):
         settings.summariser_command = [str(x) for x in summ["command"]]
+    if isinstance(summ.get("commands"), list):
+        settings.summariser_commands = [
+            [str(x) for x in c] for c in summ["commands"] if isinstance(c, list) and c
+        ]
+    if isinstance(summ.get("race"), bool):
+        settings.summariser_race = summ["race"]
     if isinstance(summ.get("timeout_seconds"), int):
         settings.summariser_timeout_seconds = summ["timeout_seconds"]
 

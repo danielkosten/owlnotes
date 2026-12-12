@@ -33,9 +33,9 @@ def event() -> CalendarEvent:
         end=END,
         calendar_id="cal-a",
         attendees=[
-            Attendee(email="first@example.invalid", display_name="Alder Quinn"),
-            Attendee(email="second@example.invalid", display_name="Bex Marlow"),
-            Attendee(email="third@example.invalid", display_name="Cass Orrell", declined=True),
+            Attendee(display_name="Alder Quinn"),
+            Attendee(display_name="Bex Marlow"),
+            Attendee(display_name="Cass Orrell", declined=True),
         ],
     )
 

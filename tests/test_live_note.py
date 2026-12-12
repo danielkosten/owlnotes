@@ -73,3 +73,29 @@ def test_notes_section_of_a_foreign_note_is_empty(settings):
 
 def test_is_shell_is_false_for_a_missing_note(settings):
     assert not live_note.is_shell(settings.notes_dir, "meetings/nothing.md")
+
+
+def test_an_untouched_shell_is_removed(settings):
+    shell = live_note.create(settings.notes_dir, None, START, ZOOM, settings)
+    assert live_note.remove_if_untouched(settings.notes_dir, shell.relative_path)
+    assert not (settings.notes_dir / shell.relative_path).exists()
+
+
+def test_a_shell_with_one_typed_line_is_kept(settings):
+    shell = live_note.create(settings.notes_dir, None, START, ZOOM, settings)
+    path = settings.notes_dir / shell.relative_path
+    path.write_text(path.read_text() + "x\n")
+    assert not live_note.remove_if_untouched(settings.notes_dir, shell.relative_path)
+    assert path.exists()
+
+
+def test_removal_never_touches_a_note_owlnotes_did_not_write(settings):
+    path = settings.notes_dir / "meetings" / "mine.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Mine\n\n## Notes\n")
+    assert not live_note.remove_if_untouched(settings.notes_dir, "meetings/mine.md")
+    assert path.exists()
+
+
+def test_removal_of_a_missing_note_is_a_quiet_no(settings):
+    assert not live_note.remove_if_untouched(settings.notes_dir, "meetings/gone.md")

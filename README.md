@@ -131,8 +131,8 @@ disk — hand them to `owlnotes.calendar.best_event`, and return the winner.
 Ship nothing and you get `NullCalendarProvider`, which is the default. Notes are then named
 after the source app and the clock, which is a perfectly usable note.
 
-Two rules inside `best_event` are worth reading before writing your own matcher, because both
-are incidents rather than theory:
+The rules inside `best_event` are worth reading before writing your own matcher, because each
+one is an incident rather than theory:
 
 - **Anything longer than five hours is skipped.** A four-day all-day entry overlaps a 71-minute
   recording by the full 71 minutes and beats the real meeting, which only overlapped by 57. The
@@ -142,7 +142,18 @@ are incidents rather than theory:
 - **An event that has not started yet cannot be the one being recorded.** The note is created at
   detection time, which looks an hour forward, so the 11:30 meeting out-overlapped that window
   (1800 seconds) against the 11:00 one actually running (1740). The note was written under the
-  next meeting's name while the current one was still going.
+  next meeting's name while the current one was still going. "Started" allows five minutes'
+  grace, because recording often begins a few seconds before the hour.
+- **The best fit wins, not the most overlap.** A recording that began 12 seconds before a call
+  also overlapped an all-day working block on the same calendar. Neither event had started, so
+  raw overlap picked the long block and the call was filed under the block's name. The duration
+  cap above already drops an all-day block, but a block of a few hours slips under it. Fit is
+  overlap divided by the time the two cover together, and by fit the call wins easily. An event
+  also counts as started up to 5 minutes after the recording begins.
+- **A declined meeting is not a meeting.** If you declined it, or every other guest did, it is
+  skipped, so a call you took in that slot is not filed under the meeting you skipped. A guest
+  who has not answered still counts as coming. Set `is_self` on your own `Attendee` row (Google
+  Calendar sends it as `"self": true`) or only the "every other guest declined" half applies.
 
 ## Wiring up a summariser
 
@@ -162,10 +173,27 @@ writes one JSON object on stdout:
 Every key is optional. Any tool that can do that qualifies: a local model, a coding agent's
 non-interactive mode, a short script against whatever provider you already pay for.
 
+You can list several commands instead of one (`commands = [[...], [...]]`). By default they are
+tried in order, and the next one runs only when the one before gave nothing usable. "Usable"
+means at least one bullet of context, a decision or an action item: a command that exits cleanly
+with `{}` is the common failure, not the rare one, and it moves on exactly like a crash does.
+
+**Or race them** (`race = true`): every command starts at once and the first usable answer wins.
+Measured on a 29-minute meeting, run one after the other, the summary landed 4 minutes 22
+seconds after the transcript: the first engine hung for its whole time limit, the second was out
+of quota, and only the third answered. Started together, the same engines had it in about 35
+seconds. The price is running every engine on every meeting, which is why it is off by default.
+A race gives up 30 seconds past `timeout_seconds` and the note is written without a summary.
+
 **owlnotes must produce a usable note with no summariser at all**, and it does: a summariser
 that times out, exits non-zero, writes prose instead of JSON, or is not installed costs you the
 bullets and nothing else. The note is still written and still carries the whole transcript. The
 summary is the nice half; the transcript is the load-bearing half.
+
+So the transcript does not wait for it. When the note's path is already settled (you have a
+shell, or the calendar matched) the note and its transcript are written first, with a line
+saying the summary is on its way, and rewritten once it lands. Anything you type into the note
+in between is read back and kept.
 
 A matched calendar event always beats a suggested title, and guessed participants are dropped
 entirely when a calendar identified the meeting. A suggestion only fills a gap; it never
@@ -202,13 +230,26 @@ Three rules keep it from eating your typing:
 - A note that is not an owlnotes shell is never touched. A missing shell costs you somewhere to
   type; a clobbered note costs you the note.
 
+Two things change which note a recording ends up in, and both are about the shell being wrong
+rather than you:
+
+- **A calendar match at the end beats no match at the start.** If the calendar was slow or down
+  as the call began, the shell was named after the app and the clock. When the lookup at the end
+  finds the meeting, the note goes under the meeting's name, your typed notes move with it, and
+  the stray shell is removed. A match at the start still always beats a different match at the
+  end.
+- **A recording that is thrown away takes its empty shell with it.** Not every microphone grab
+  is a call — a voice message sent from a browser looks exactly like one — and each used to
+  leave an empty "Chrome call 18.50" note behind. One typed character keeps the shell, and the shell of
+  the recording still in progress is never removed.
+
 And the honest part: nothing here is atomic and nothing holds a lock. Anything typed between the
 finish pass reading `## Notes` and writing the note lands after that read and is lost. That
 window is a few seconds wide. It is accepted, not fixed.
 
 ## Things that only matter once they have bitten you
 
-Four guards in `daemon.py` each cost a real recording to learn.
+The guards in `daemon.py` each cost a real recording or a real note to learn.
 
 **One daemon, enforced with a lock.** Startup is destructive by design: it stops every recorder
 it finds and quarantines the audio, because a recorder alive at startup can only be the orphan
@@ -234,6 +275,28 @@ finish cannot hang a service manager's stop forever.
 **Audio is retired, never deleted.** When the transcript is safely on disk, the tracks move to a
 quarantine folder for a week. Every guard above is a judgement call that can be wrong once, and
 a week's inconvenience beats a lost meeting.
+
+**An unreadable corrections or glossary file is said out loud.** unmumble carries on without a
+table it cannot read, which is right, but it made the failure invisible: a synced folder that
+offloaded its files to free disk failed every read, and notes were filed with names uncorrected
+and nothing on them said so. Now a file that exists but cannot be read puts a warning at the top
+of the note. A file that does not exist is not flagged; `owlnotes doctor` is where to check paths.
+
+## Finding a meeting again
+
+```bash
+uv run owlnotes find pricing --with alder --days 14
+```
+
+"The meeting with Alder last week about pricing" is the question people actually ask of a folder
+of notes, and grep answers it badly: it cannot filter on who was there or when, and it ranks a
+word said once in an hour of transcript the same as the meeting's title.
+
+`find` filters on who (the calendar `attendees`, and the summariser's labelled guess, because
+finding a meeting is exactly where a guess earns its keep) and on when, then ranks by where the
+words appear: title first, then the people, then the note, and the verbatim transcript only when
+nothing else matched. Each hit quotes the best note line and the transcript line with its
+timestamp. It reads the files owlnotes already writes, needs no index, and never writes anything.
 
 ## Things deliberately left out
 

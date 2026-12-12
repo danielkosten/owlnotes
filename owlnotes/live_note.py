@@ -98,6 +98,35 @@ def create(
         return None
 
 
+def remove_if_untouched(notes_dir: Path, relative_path: str) -> bool:
+    """Delete the shell at `relative_path` if nobody typed in it. True if deleted.
+
+    For a recording that was thrown away: too short, no speech, or garbage. A
+    mic grab is not always a meeting — a voice message sent from a browser looks
+    exactly like a call to the detector — and each one used to leave an empty
+    "Chrome call 18.50" shell behind for good.
+
+    Untouched means a shell (`is_shell`) whose body holds nothing but headings.
+    One typed character anywhere keeps it. A note owlnotes did not write, or
+    one already finished, is never touched. Never raises: a leftover shell is
+    clutter, a lost note is not.
+    """
+    try:
+        if not is_shell(notes_dir, relative_path):
+            return False
+        existing = note_mod.read(notes_dir, relative_path)
+        if existing is None:
+            return False
+        for line in existing.body.splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                return False
+        note_mod.resolve(notes_dir, relative_path).unlink()
+        return True
+    except Exception:  # noqa: BLE001 — a cleanup must never cost anything
+        _log.warning("live note: could not remove empty shell %s", relative_path, exc_info=True)
+        return False
+
+
 def notes_section(notes_dir: Path, relative_path: str) -> str:
     """Your typed `## Notes` block, verbatim, heading included.
 

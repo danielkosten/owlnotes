@@ -12,6 +12,7 @@ from owlnotes.calendar import (
     best_event,
     overlap_seconds,
     query_window,
+    still_on,
 )
 
 START = datetime(2026, 1, 14, 10, 0)
@@ -100,12 +101,84 @@ def test_attendees_keeps_no_rsvp_and_drops_only_declines():
         end=END,
         attendees=[
             Attendee(display_name="Alder Quinn"),
-            Attendee(email="nobody@example.invalid"),
+            Attendee(email="nobody@localhost"),
             Attendee(display_name="Cass Orrell", declined=True),
         ],
     )
-    assert attendees_of(event) == ["Alder Quinn", "nobody@example.invalid"]
+    assert attendees_of(event) == ["Alder Quinn", "nobody@localhost"]
 
 
 def test_attendees_of_no_event_is_empty():
     assert attendees_of(None) == []
+
+
+def test_the_call_beats_a_working_block_when_recording_starts_a_little_early():
+    """Recording began 12 seconds before a 30-minute call. A four-hour block
+    starting at the same time overlapped more (2347 s against 1800), and since
+    neither had started yet, raw overlap filed the call under the block."""
+    start = START - timedelta(seconds=12)
+    end = start + timedelta(seconds=2359)
+    block = _event("Focus block", 0, 240, calendar_id="cal-b")
+    call = _event("Supplier call", 0, 30)
+    assert overlap_seconds((start, end), (block.start, block.end)) == 2347
+    assert best_event([block, call], start, end).summary == "Supplier call"
+
+
+def test_an_event_starting_within_the_grace_counts_as_started():
+    running = _event("Earlier", -30, 1)
+    starting = _event("Starting now", 4, 60)
+    window_end = START + timedelta(minutes=60)
+    assert best_event([running, starting], START, window_end).summary == "Starting now"
+
+
+def test_an_event_past_the_grace_still_has_not_started():
+    running = _event("Now", 0, 29)
+    later = _event("Later", 6, 66)
+    window_end = START + timedelta(minutes=60)
+    assert best_event([running, later], START, window_end).summary == "Now"
+
+
+def _with(summary, attendees):
+    return CalendarEvent(summary=summary, start=START, end=END, attendees=attendees)
+
+
+def test_a_meeting_you_declined_is_never_matched():
+    declined = _with(
+        "Weekly sync",
+        [Attendee(display_name="Me", declined=True, is_self=True), Attendee(display_name="Ash")],
+    )
+    assert best_event([declined], START, END) is None
+
+
+def test_a_meeting_every_other_guest_declined_is_never_matched():
+    empty = _with(
+        "Weekly sync",
+        [
+            Attendee(display_name="Me", is_self=True),
+            Attendee(display_name="Ash", declined=True),
+            Attendee(display_name="Birch", declined=True),
+        ],
+    )
+    assert best_event([empty], START, END) is None
+
+
+def test_a_declined_meeting_gives_way_to_the_call_in_its_slot():
+    declined = _with("Skipped", [Attendee(display_name="Me", declined=True, is_self=True)])
+    taken = _event("Taken instead", 5, 45)
+    assert best_event([declined, taken], START, END).summary == "Taken instead"
+
+
+def test_unanswered_guests_and_no_guest_list_both_count_as_on():
+    assert still_on(_with("Solo", []))
+    assert still_on(
+        _with("No replies", [Attendee(display_name="Ash"), Attendee(display_name="Birch")])
+    )
+    assert still_on(
+        _with(
+            "One left",
+            [
+                Attendee(display_name="Ash", declined=True),
+                Attendee(display_name="Birch"),
+            ],
+        )
+    )

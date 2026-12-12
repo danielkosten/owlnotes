@@ -32,7 +32,7 @@ event_window_padding_minutes = 60
 # accurate when you know it.
 default = "auto"
 # Calendar id -> language, for when one calendar is reliably one language.
-# by_calendar = { "work@example.invalid" = "en" }
+# by_calendar = { "your-work-calendar-id" = "en" }
 
 [routing]
 # The fallback when no calendar event matched: which app held the microphone.
@@ -50,6 +50,14 @@ default = "auto"
 # Every key optional. Empty command = no summariser, and the note is still
 # written with the full transcript. See the README for the exact shape.
 command = []
+# Or several commands. By default they are tried in order, and the next one
+# runs only when the one before gave nothing usable (no context, decisions or
+# action items). With race = true they all start at once and the first usable
+# answer wins: faster when one engine is slow or stuck, at the price of
+# running every engine on every meeting. When set, this replaces `command`.
+# commands = [["first-tool", "--json"], ["second-tool", "--json"]]
+race = false
+# Per command. A race gives up on every engine 30 seconds after this.
 timeout_seconds = 300
 
 [recording]

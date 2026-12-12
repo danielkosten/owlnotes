@@ -1,8 +1,11 @@
-"""`owlnotes run`, and two commands for finding out why it is not working.
+"""`owlnotes run`, two commands for finding out why it is not working, and one
+for finding a meeting again.
 
 owlnotes run                 watch for meetings, forever
 owlnotes doctor              check every external piece before you trust it
 owlnotes transcribe a.wav    one file, one note, no daemon
+owlnotes find pricing --with alder --days 14
+                             a meeting by who, when and what
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import note, routing
@@ -40,8 +43,8 @@ def doctor(settings: settings_mod.Settings) -> int:
         ("VAD model (optional)", U.vad_model.exists(), str(U.vad_model)),
         (
             "summariser (optional)",
-            bool(settings.summariser_command),
-            " ".join(settings.summariser_command) or "not configured",
+            bool(settings.summariser_engines),
+            " | ".join(" ".join(c) for c in settings.summariser_engines) or "not configured",
         ),
     ]
     failed = 0
@@ -72,7 +75,11 @@ def transcribe_file(settings: settings_mod.Settings, wav_path: Path) -> int:
 
     from .summariser import build, participants_line, render_sections
 
-    summary = build(settings.summariser_command).summarise(body)
+    summary = build(
+        settings.summariser_engines,
+        timeout_seconds=settings.summariser_timeout_seconds,
+        race=settings.summariser_race,
+    ).summarise(body)
     relative_path = routing.note_relative_path(
         None, started_at, frozenset(), settings, title_override=summary.suggested_title
     )
@@ -105,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="check the external pieces")
     one = sub.add_parser("transcribe", help="transcribe one WAV into a note")
     one.add_argument("wav", type=Path)
+    find = sub.add_parser("find", help="find a meeting by who, when and what")
+    find.add_argument("words", nargs="*", help="what it was about, e.g. pricing renewal")
+    find.add_argument(
+        "--with", dest="people", action="append", default=[], help="someone in it (repeatable)"
+    )
+    find.add_argument("--days", type=int, help="only the last N days")
+    find.add_argument("--since", type=date.fromisoformat, help="YYYY-MM-DD")
+    find.add_argument("--until", type=date.fromisoformat, help="YYYY-MM-DD")
+    find.add_argument("--limit", type=int, default=5)
 
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
@@ -114,6 +130,20 @@ def main(argv: list[str] | None = None) -> int:
         return doctor(settings)
     if args.command == "transcribe":
         return transcribe_file(settings, args.wav)
+    if args.command == "find":
+        from . import find as find_mod
+
+        results = find_mod.search(
+            settings.notes_dir,
+            args.words,
+            people=args.people,
+            days=args.days,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        )
+        print(find_mod.render(results))
+        return 0 if results else 1
     Daemon(settings).run()
     return 0
 

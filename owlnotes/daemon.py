@@ -45,6 +45,7 @@ from . import live_note, note, routing
 from .calendar import CalendarEvent, CalendarProvider, NullCalendarProvider, query_window
 from .settings import Settings
 from .summariser import (
+    NullSummariser,
     Summariser,
     Summary,
     participants_line,
@@ -58,6 +59,10 @@ _log = logging.getLogger(__name__)
 # permission, a broken build) spawns one per tick forever.
 MAX_RECORDER_RESTARTS = 3
 FINISH_DRAIN_TIMEOUT_SECONDS = 600
+
+# Sits at the top of a note between the transcript landing and the summary
+# replacing it. See `Daemon._write`.
+PENDING_SUMMARY_LINE = "> The summary is still being written. This note updates itself."
 
 # How far past a meeting's start the detection-time calendar lookup reaches. A
 # generous overestimate — the real duration is unknown at this point, and the
@@ -159,11 +164,15 @@ class Daemon:
             from .summariser import build
 
             summariser = build(
-                settings.summariser_command,
+                settings.summariser_engines,
                 timeout_seconds=settings.summariser_timeout_seconds,
+                race=settings.summariser_race,
             )
         self.summariser = summariser
         self._stopping = False
+        # The note of the recording in progress, set by the poll loop and read
+        # by the finish thread. One reference swap, so no lock.
+        self._live_note_path: str | None = None
 
     # -- calendar, wrapped so it can never cost a recording ----------------
 
@@ -221,6 +230,7 @@ class Daemon:
                 return None
             _log.info("discarding a %.0fs recording, below the minimum", duration)
             record.discard(recording)
+            self._drop_untouched_shell(recording)
             return None
 
         merged_path = recording.system_path.with_name(
@@ -236,6 +246,9 @@ class Daemon:
 
         event = self.find_event(recording.started_at, ended_at)
         language = self.settings.language_for_calendar(event.calendar_id if event else None)
+        # Probed before whisper and the correction pass read these files, so
+        # the banner describes what this run actually had to work with.
+        banner = self._unreadable_tables_banner()
 
         try:
             raw_segments = transcribe.transcribe(
@@ -258,6 +271,7 @@ class Daemon:
         if reason is not None:
             _log.info("not writing a note — %s", reason)
             self._cleanup(recording, merged_path)
+            self._drop_untouched_shell(recording)
             return None
 
         note_path = self._write(
@@ -267,6 +281,7 @@ class Daemon:
             segments=segments,
             language=language,
             stereo=stereo,
+            banner=banner,
         )
         self._cleanup(recording, merged_path)
         return note_path
@@ -280,9 +295,93 @@ class Daemon:
         segments: list[Segment],
         language: str,
         stereo: bool,
+        banner: str = "",
     ) -> str:
         settings = self.settings
         transcript_body = transcribe.render(segments)
+
+        # The path the shell was created at is the source of truth for which
+        # note this recording owns. A calendar lookup run again at finish time
+        # can legitimately disagree with the one from an hour ago, and the
+        # finished note must never land on a different file than the one you
+        # have been typing into.
+        #
+        # One exception. When the lookup at the start found NO meeting and the
+        # one now does, the shell was only ever named after the app and the
+        # clock — usually because the calendar was slow or down just as the
+        # call began. Then the meeting's own name wins, your typed notes move
+        # with it, and the stray shell is removed. A match at the start still
+        # always beats a different match at the end.
+        shell_path = getattr(recording, "note_path", None)
+        owns_shell = bool(shell_path) and live_note.is_shell(settings.notes_dir, shell_path)
+        stray_shell: str | None = None
+        if owns_shell and event is not None and not getattr(recording, "event_matched", True):
+            _log.info("calendar now matches %r — leaving the start-time shell", event.summary)
+            stray_shell, owns_shell = shell_path, False
+        typed_notes = (
+            live_note.notes_section(settings.notes_dir, shell_path)
+            if owns_shell or stray_shell
+            else ""
+        )
+
+        def destination(title_override: str | None) -> tuple[str, str]:
+            if owns_shell:
+                return shell_path, Path(shell_path).stem.split(" - ", 1)[-1]
+            return (
+                routing.note_relative_path(
+                    event,
+                    recording.started_at,
+                    recording.apps,
+                    settings,
+                    title_override=title_override,
+                ),
+                routing.title_for(
+                    event, recording.started_at, recording.apps, settings, title_override
+                ),
+            )
+
+        def write(relative_path: str, title: str, **extra) -> str:
+            return note.write_meeting_note(
+                settings.notes_dir,
+                relative_path,
+                title=title,
+                started_at=recording.started_at,
+                ended_at=ended_at,
+                event=event,
+                language=language,
+                speaker_labels=stereo,
+                segments=segments,
+                transcript_body=transcript_body,
+                source_app=routing.app_label(recording.apps, settings),
+                **extra,
+            )
+
+        def retire_stray_shell(written: str) -> None:
+            # As soon as its typed notes live in the real note, so nothing more
+            # gets typed into a file that is about to go.
+            nonlocal stray_shell
+            if (
+                stray_shell is not None
+                and stray_shell != written
+                and live_note.is_shell(settings.notes_dir, stray_shell)
+            ):
+                with contextlib.suppress(OSError, ValueError):
+                    note.resolve(settings.notes_dir, stray_shell).unlink()
+                    _log.info("moved the start-time shell %s -> %s", stray_shell, written)
+            stray_shell = None
+
+        # The transcript does not wait for the summary. A summariser can take
+        # minutes, and the transcript is the load-bearing half, so when the
+        # note's path is already settled (a shell you own, or a calendar match
+        # — a suggested title cannot move either) it is written now, marked
+        # as pending, and rewritten once the summary is in.
+        early_path: str | None = None
+        if (owns_shell or event is not None) and not isinstance(self.summariser, NullSummariser):
+            early_path, early_title = destination(None)
+            pending = f"{banner}\n\n{PENDING_SUMMARY_LINE}" if banner else PENDING_SUMMARY_LINE
+            write(early_path, early_title, notes_section=typed_notes, banner=pending)
+            retire_stray_shell(early_path)
+
         summary = self.summarise(transcript_body)
 
         # A summariser's title and participants are SUGGESTIONS, and only
@@ -290,46 +389,65 @@ class Daemon:
         # matched event is fact and always wins.
         title_override = summary.suggested_title if event is None else None
         guessed = summary.participants if event is None else []
+        relative_path, title = destination(title_override)
+        if early_path is not None:
+            # Re-read, so anything typed while the summary ran survives.
+            typed_notes = live_note.notes_section(settings.notes_dir, early_path) or typed_notes
 
-        # The path the shell was created at is the source of truth for which
-        # note this recording owns. A calendar lookup run again at finish time
-        # can legitimately disagree with the one from an hour ago, and the
-        # finished note must never land on a different file than the one you
-        # have been typing into.
-        shell_path = getattr(recording, "note_path", None)
-        typed_notes = ""
-        if shell_path and live_note.is_shell(settings.notes_dir, shell_path):
-            typed_notes = live_note.notes_section(settings.notes_dir, shell_path)
-            relative_path = shell_path
-            title = Path(shell_path).stem.split(" - ", 1)[-1]
-        else:
-            relative_path = routing.note_relative_path(
-                event,
-                recording.started_at,
-                recording.apps,
-                settings,
-                title_override=title_override,
-            )
-            title = routing.title_for(
-                event, recording.started_at, recording.apps, settings, title_override
-            )
-
-        return note.write_meeting_note(
-            settings.notes_dir,
+        written = write(
             relative_path,
-            title=title,
-            started_at=recording.started_at,
-            ended_at=ended_at,
-            event=event,
-            language=language,
-            speaker_labels=stereo,
-            segments=segments,
-            transcript_body=transcript_body,
+            title,
             summary_sections=render_sections(summary),
             notes_section=typed_notes,
             participants_guess=guessed,
             participants_line=participants_line(guessed),
-            source_app=routing.app_label(recording.apps, settings),
+            banner=banner,
+        )
+        retire_stray_shell(written)
+        return written
+
+    def _drop_untouched_shell(self, recording: record.Recording) -> None:
+        """A thrown-away recording takes its shell with it, unless you typed in
+        it. Never the note of the recording in progress: a late discard of a
+        short first attempt must not delete the shell a new recording of the
+        same meeting has just picked up again."""
+        path = getattr(recording, "note_path", None)
+        if not path or path == self._live_note_path:
+            return
+        if live_note.remove_if_untouched(self.settings.notes_dir, path):
+            _log.info("removed the empty shell %s with its recording", path)
+
+    def _unreadable_tables_banner(self) -> str:
+        """A warning for the top of the note when the corrections or glossary
+        file exists but cannot be read. `""` when both read fine or are unset.
+
+        unmumble degrades rather than raises on an unreadable table, which is
+        right — a meeting beats a crash — but it made the failure invisible: a
+        synced folder that offloaded its files to free disk failed every read,
+        and notes were filed with names uncorrected and nothing on them saying
+        so. A file that does not exist at all is not flagged; that is a
+        configuration choice, not an outage, and `owlnotes doctor` is where to
+        check paths.
+        """
+        unreadable: list[tuple[Path, Exception]] = []
+        for path in (self.settings.corrections_path, self.settings.glossary_path):
+            if path is None:
+                continue
+            try:
+                path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeDecodeError) as e:
+                unreadable.append((path, e))
+        if not unreadable:
+            return ""
+        for path, e in unreadable:
+            _log.error("could not read %s, writing the note without it: %s", path, e)
+        names = ", ".join(f"`{path.name}`" for path, _ in unreadable)
+        return (
+            f"> [!warning] Could not read {names} while processing this meeting "
+            f"({unreadable[0][1].__class__.__name__}), so names in this transcript were not "
+            "checked against it and may be misheard."
         )
 
     @staticmethod
@@ -417,6 +535,8 @@ class Daemon:
             ):
                 recording, restarts = self._rollover(recording, worker)
 
+            self._live_note_path = getattr(recording, "note_path", None) if recording else None
+
             # Not a plain sleep: with the microphone watcher healthy this
             # returns the instant an app grabs the mic, so detection is about a
             # second rather than two polls.
@@ -459,6 +579,9 @@ class Daemon:
             self.settings.notes_dir, event, recording.started_at, recording.apps, self.settings
         )
         recording.note_path = shell.relative_path if shell else None
+        # Remembered so the finish can tell "the calendar found nothing at the
+        # start" apart from "it found something else" — see `_write`.
+        recording.event_matched = event is not None
         return recording
 
     def _restart(
@@ -504,4 +627,5 @@ class Daemon:
             return None
         recording.apps = previous.apps
         recording.note_path = getattr(previous, "note_path", None)
+        recording.event_matched = getattr(previous, "event_matched", True)
         return recording

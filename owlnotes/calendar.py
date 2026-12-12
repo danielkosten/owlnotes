@@ -11,8 +11,8 @@ What a calendar buys you, when you wire one up:
 - the attendee list, as fact rather than as a guess
 - a folder to file the note in, per calendar
 
-Two rules in `best_event` are worth more than they look, because both are
-incidents rather than theory. Read them before writing your own matcher.
+The rules in `best_event` are worth more than they look, because each one is
+an incident rather than theory. Read them before writing your own matcher.
 """
 
 from __future__ import annotations
@@ -21,12 +21,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
+# An event that starts this soon after the recording counts as already started.
+# Recording often begins a few seconds before the hour.
+START_GRACE = timedelta(minutes=5)
+
 
 @dataclass(frozen=True)
 class Attendee:
     email: str = ""
     display_name: str = ""
     declined: bool = False
+    # True for your own row on the invite. Most calendar APIs mark it (Google
+    # sends `"self": true`); it is what tells "I declined" from "a guest did".
+    is_self: bool = False
 
     @property
     def label(self) -> str:
@@ -99,6 +106,22 @@ def query_window(
     return start - pad, end + pad
 
 
+def still_on(event: CalendarEvent) -> bool:
+    """Is this meeting actually happening, as far as the invite can tell?
+
+    No when you declined it, and no when every other guest declined. A declined
+    meeting still sits on the calendar at the same time, so without this a call
+    you took in that slot is filed under the name of the meeting you skipped.
+    A guest who has not answered, or said maybe, still counts as coming: most
+    guests never reply. An event with no guest list at all is yours alone and
+    is kept.
+    """
+    if any(a.is_self and a.declined for a in event.attendees):
+        return False
+    others = [a for a in event.attendees if not a.is_self]
+    return not others or not all(a.declined for a in others)
+
+
 def best_event(
     events: list[CalendarEvent],
     start: datetime,
@@ -109,7 +132,7 @@ def best_event(
 ) -> CalendarEvent | None:
     """The event that best fits this recording, or `None`.
 
-    Three rules, in order of how much damage each one prevents:
+    Four rules, in order of how much damage each one prevents:
 
     1. **Anything longer than `max_event_hours` is skipped.** A multi-day
        all-day entry overlaps a 71-minute recording by the whole 71 minutes and
@@ -118,14 +141,23 @@ def best_event(
        APIs often normalise all-day entries into ordinary timed events, so a
        "is it all-day" flag does not catch this. A duration cap does.
 
-    2. **An event that has not started yet cannot be the one being recorded.**
+    2. **A declined meeting is skipped** (`still_on`).
+
+    3. **An event that has not started yet cannot be the one being recorded.**
        The note is created at detection time, which looks forward an hour — so
        the 11:30 meeting overlapped that forward window by 1800 seconds and beat
        the 11:00 one actually running, which overlapped by 1740. The note was
        written under the next meeting's name while the current one was still
-       going.
+       going. "Started" allows `START_GRACE`, because the recording often
+       begins a few seconds before the hour.
 
-    3. Then most overlap, then the preferred calendar as a tie-break.
+    4. **Then the best fit, not the most overlap.** Fit is overlap divided by
+       the span the recording and the event cover together. A recording that
+       began 12 seconds before a 30-minute call also overlapped a working block
+       of several hours that began at the same time; neither had "started", raw
+       overlap preferred the block (about 39 minutes against 30) and the call
+       was filed under the block's name. By fit the call wins by a mile. The
+       preferred calendar breaks an exact tie.
     """
     recording = (start, end)
     best: CalendarEvent | None = None
@@ -135,12 +167,15 @@ def best_event(
         window = (event.start, event.end)
         if (window[1] - window[0]).total_seconds() / 3600 > max_event_hours:
             continue
+        if not still_on(event):
+            continue
         overlap = overlap_seconds(recording, window)
         if overlap <= 0:
             continue
+        union = (max(recording[1], window[1]) - min(recording[0], window[0])).total_seconds()
         key = (
-            window[0] <= recording[0],
-            overlap,
+            window[0] <= recording[0] + START_GRACE,
+            overlap / union if union > 0 else 0.0,
             bool(preferred_calendar_id) and event.calendar_id == preferred_calendar_id,
         )
         if best is None or key > best_key:

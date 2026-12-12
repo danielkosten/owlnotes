@@ -106,3 +106,25 @@ def test_the_example_config_parses():
     loaded = settings_mod.load(example)
     assert loaded.default_folder == "meetings"
     assert loaded.summariser_command == []
+
+
+def test_one_command_is_one_engine(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG)
+    loaded = settings_mod.load(path)
+    assert loaded.summariser_engines == [["mytool", "--json"]]
+    assert loaded.summariser_race is False
+
+
+def test_several_commands_replace_the_single_one_and_can_race(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[summariser]\ncommand = ["old"]\ncommands = [["fast", "-q"], ["slow"]]\nrace = true\n'
+    )
+    loaded = settings_mod.load(path)
+    assert loaded.summariser_engines == [["fast", "-q"], ["slow"]]
+    assert loaded.summariser_race is True
+
+
+def test_no_summariser_means_no_engines():
+    assert settings_mod.Settings().summariser_engines == []
